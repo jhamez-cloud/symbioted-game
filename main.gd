@@ -14,6 +14,7 @@ var edits := {}   # Vector3i -> Color, or null for a mined block
 var spans := {}   # chunk -> Vector2i(lowest, highest) edited y
 var chunks := {}
 var building := false
+var symbiote: Node = preload("res://symbiote.gd").new()
 var colours := {}
 var heights := {}
 var material := StandardMaterial3D.new()
@@ -22,6 +23,7 @@ var camera := Camera3D.new()
 var buddy := Node3D.new() # the fairy
 var wings: Array[Node3D] = []
 var avatar := Node3D.new()
+var helmet := Node3D.new()
 var legs: Array[Node3D] = []
 var arms: Array[Node3D] = []
 var stride := 0.0
@@ -79,6 +81,7 @@ func _ready() -> void:
 	hud.add_child(cross)
 	add_child(hud)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	add_child(symbiote)
 
 func part(parent: Node3D, mesh: PrimitiveMesh, size: Vector3, at: Vector3, colour: Color, glow := false) -> void:
 	var node := MeshInstance3D.new()
@@ -98,21 +101,84 @@ func part(parent: Node3D, mesh: PrimitiveMesh, size: Vector3, at: Vector3, colou
 	node.position = at
 	parent.add_child(node)
 
-func make_avatar() -> void:
-	# faces -Z; the capsule's feet are at y = -0.85
-	part(avatar, BoxMesh.new(), Vector3(0.46, 0.6, 0.28), Vector3(0, 0.1, 0), Color("c4623a"))
-	part(avatar, SphereMesh.new(), Vector3(0.42, 0.42, 0.42), Vector3(0, 0.63, 0), Color("b98260"))
-	for side in [-1, 1]:
-		legs.append(limb(Vector3(0.14 * side, -0.2, 0), Vector3(0.17, 0.65, 0.2), Color("37446b")))
-		arms.append(limb(Vector3(0.39 * side, 0.36, 0), Vector3(0.14, 0.58, 0.18), Color("b98260")))
+const GOLD := Color("e8b53c")
+const BLUE := Color("1f4fb8")
+const MAGIC := Color("5fd8ff")
 
-# The pivot sits at the hip or shoulder, so the limb swings from its top
-func limb(joint: Vector3, size: Vector3, colour: Color) -> Node3D:
+# Armoured golem: nothing touches, magic holds the pieces together. Faces -Z.
+func make_avatar() -> void:
+	# chest plate, blue tabard, chest gem and floating waist
+	armour(avatar, tapered(0.34, 0.2, 0.55), Vector3(0, 0.17, 0), GOLD)
+	armour(avatar, box(0.2, 0.42, 0.06), Vector3(0, 0.08, -0.27), BLUE)
+	armour(avatar, orb(0.08), Vector3(0, 0.26, -0.31), MAGIC, true)
+	armour(avatar, tapered(0.2, 0.15, 0.14), Vector3(0, -0.24, 0), BLUE)
+	# floating helmet: dome, glowing visor, neck guard, crest and horns
+	helmet.position = Vector3(0, 0.74, 0)
+	avatar.add_child(helmet)
+	armour(helmet, orb(0.21), Vector3.ZERO, GOLD)
+	armour(helmet, tapered(0.2, 0.24, 0.13), Vector3(0, -0.13, 0.02), BLUE)
+	armour(helmet, box(0.26, 0.045, 0.05), Vector3(0, -0.01, -0.21), MAGIC, true)
+	armour(helmet, box(0.06, 0.16, 0.36), Vector3(0, 0.21, 0.03), BLUE)
+	for side in [-1, 1]:
+		var horn := armour(helmet, tapered(0.0, 0.055, 0.28), Vector3(0.23 * side, 0.14, 0), GOLD)
+		horn.rotation.z = -0.55 * side
+		# legs: thigh and boot, each tapering downwards
+		var leg := joint(Vector3(0.17 * side, -0.22, 0))
+		armour(leg, tapered(0.11, 0.07, 0.25), Vector3(0, -0.24, 0), GOLD)
+		armour(leg, tapered(0.1, 0.045, 0.22), Vector3(0, -0.51, 0), BLUE)
+		legs.append(leg)
+		# arms: shoulder plate, upper arm, then a gauntlet tapering to a point
+		var limb := joint(Vector3(0.54 * side, 0.4, 0))
+		armour(limb, orb(0.14), Vector3(0.02 * side, 0.03, 0), BLUE)
+		armour(limb, tapered(0.085, 0.055, 0.24), Vector3(0, -0.24, 0), GOLD)
+		armour(limb, orb(0.035), Vector3(0, -0.41, 0), MAGIC, true)
+		armour(limb, tapered(0.11, 0.025, 0.32), Vector3(0, -0.63, 0), GOLD)
+		arms.append(limb)
+	var light := OmniLight3D.new()
+	light.light_color = MAGIC
+	light.omni_range = 2.5
+	light.light_energy = 0.6
+	avatar.add_child(light)
+
+func joint(at: Vector3) -> Node3D:
 	var pivot := Node3D.new()
-	pivot.position = joint
-	part(pivot, BoxMesh.new(), size, Vector3(0, -size.y / 2.0, 0), colour)
+	pivot.position = at
 	avatar.add_child(pivot)
 	return pivot
+
+func tapered(top: float, bottom: float, height: float) -> CylinderMesh:
+	var m := CylinderMesh.new()
+	m.top_radius = top
+	m.bottom_radius = bottom
+	m.height = height
+	m.radial_segments = 8 # flat facets read as armour plates
+	return m
+
+func box(x: float, y: float, z: float) -> BoxMesh:
+	var m := BoxMesh.new()
+	m.size = Vector3(x, y, z)
+	return m
+
+func orb(radius: float) -> SphereMesh:
+	var m := SphereMesh.new()
+	m.radius = radius
+	m.height = radius * 2.0
+	return m
+
+func armour(parent: Node3D, mesh: PrimitiveMesh, at: Vector3, colour: Color, glow := false) -> MeshInstance3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = colour
+	mat.metallic = 0.6
+	mat.roughness = 0.3
+	mat.emission_enabled = true
+	mat.emission = colour
+	mat.emission_energy_multiplier = 1.8 if glow else 0.12
+	mesh.material = mat
+	var node := MeshInstance3D.new()
+	node.mesh = mesh
+	node.position = at
+	parent.add_child(node)
+	return node
 
 func animate(delta: float) -> void:
 	var speed := Vector2(player.velocity.x, player.velocity.z).length()
@@ -123,7 +189,11 @@ func animate(delta: float) -> void:
 		# turn the body toward where it is walking (avatar is a child of player)
 		var world_yaw := atan2(-player.velocity.x, -player.velocity.z)
 		avatar.rotation.y = lerp_angle(avatar.rotation.y, world_yaw - player.rotation.y, minf(1.0, delta * 12.0))
+	# magic hover: helmet and arms drift gently out of step
+	var t := Time.get_ticks_msec() / 1000.0
+	helmet.position.y = 0.74 + sin(t * 2.2) * 0.025
 	for i in 2:
+		arms[i].position.y = 0.4 + sin(t * 2.6 + i * PI) * 0.03
 		var side := 1.0 if i == 0 else -1.0
 		legs[i].rotation.x = lerpf(legs[i].rotation.x, swing * side, minf(1.0, delta * 15.0))
 		arms[i].rotation.x = lerpf(arms[i].rotation.x, -swing * side, minf(1.0, delta * 15.0))
@@ -251,12 +321,14 @@ func _physics_process(delta: float) -> void:
 	var input := Vector3(
 		int(Input.is_physical_key_pressed(KEY_D)) - int(Input.is_physical_key_pressed(KEY_A)), 0,
 		int(Input.is_physical_key_pressed(KEY_S)) - int(Input.is_physical_key_pressed(KEY_W)))
+	if symbiote.typing():
+		input = Vector3.ZERO
 	var move := (player.basis * input).normalized() * 6.0
 	player.velocity.x = move.x
 	player.velocity.z = move.z
 	var swimming := player.position.y < WorldGen.SEA + 1
 	player.velocity.y -= (3.0 if swimming else 20.0) * delta
-	if Input.is_physical_key_pressed(KEY_SPACE) and (swimming or player.is_on_floor()):
+	if not symbiote.typing() and Input.is_physical_key_pressed(KEY_SPACE) and (swimming or player.is_on_floor()):
 		player.velocity.y = 3.0 if swimming else 7.5
 	player.move_and_slide()
 
@@ -264,12 +336,14 @@ func _process(delta: float) -> void:
 	stream()
 	animate(delta)
 	# arrow keys also turn the camera (works when a touchpad locks during typing)
-	look(Vector2(
+	if not symbiote.typing():
+		look(Vector2(
 		int(Input.is_physical_key_pressed(KEY_RIGHT)) - int(Input.is_physical_key_pressed(KEY_LEFT)),
 		int(Input.is_physical_key_pressed(KEY_DOWN)) - int(Input.is_physical_key_pressed(KEY_UP))) * 2.2 * delta)
 	sea.position = Vector3(player.position.x, WorldGen.SEA + 0.8, player.position.z)
 	var t := Time.get_ticks_msec() / 1000.0
 	var goal := player.position + player.basis * Vector3(-0.9, 0.9, -0.4)
+	goal = symbiote.target(goal)
 	goal.y += sin(t * 3.0) * 0.15 # hover
 	buddy.position = buddy.position.lerp(goal, minf(1.0, delta * 3.0))
 	buddy.rotation.y = lerp_angle(buddy.rotation.y, player.rotation.y, minf(1.0, delta * 5.0))
@@ -303,7 +377,10 @@ func edit(mine: bool) -> void:
 	var p := Vector3i((hit.position + hit.normal * (-0.5 if mine else 0.5)).floor())
 	if not mine and Vector3(p).distance_to(player.position - Vector3(0.5, 0.5, 0.5)) < 1.2:
 		return
-	set_block(p, null if mine else Color("b5793e"))
+	change_block(p, null if mine else Color("b5793e"))
+
+func change_block(p: Vector3i, value) -> void:
+	set_block(p, value)
 	for d in [Vector3i.ZERO, Vector3i(1,0,0), Vector3i(-1,0,0), Vector3i(0,0,1), Vector3i(0,0,-1)]:
 		var c := chunk_of(p.x + d.x, p.z + d.z)
 		if chunks.has(c):
