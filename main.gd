@@ -13,11 +13,19 @@ const FACES := [
 var edits := {}   # Vector3i -> Color, or null for a mined block
 var spans := {}   # chunk -> Vector2i(lowest, highest) edited y
 var chunks := {}
+var building := false
+var colours := {}
 var heights := {}
 var material := StandardMaterial3D.new()
 var player := CharacterBody3D.new()
 var camera := Camera3D.new()
-var buddy := MeshInstance3D.new()
+var buddy := Node3D.new() # the fairy
+var wings: Array[Node3D] = []
+var avatar := Node3D.new()
+var legs: Array[Node3D] = []
+var arms: Array[Node3D] = []
+var stride := 0.0
+var arm := SpringArm3D.new()
 var sun := DirectionalLight3D.new()
 var sea := MeshInstance3D.new()
 
@@ -45,20 +53,95 @@ func _ready() -> void:
 	body.shape.radius = 0.35
 	body.shape.height = 1.7
 	player.add_child(body)
-	camera.position.y = 0.65
-	player.add_child(camera)
+	make_avatar()
+	player.add_child(avatar)
+	arm.position = Vector3(0, 0.9, 0)
+	arm.rotation.x = -0.25
+	arm.spring_length = 3.0
+	arm.margin = 0.3
+	arm.add_excluded_object(player.get_rid())
+	camera.h_offset = 0.55 # over the shoulder, so the character does not hide the target
+	player.add_child(arm)
+	arm.add_child(camera)
 	add_child(player)
 	player.position = Vector3(0.5, maxi(h(0, 0), WorldGen.SEA) + 3, 0.5)
-	var orb := SphereMesh.new()
-	orb.radius = 0.35
-	orb.height = 0.7
-	buddy.mesh = orb
+	make_fairy()
 	buddy.position = player.position
 	add_child(buddy)
 	for dx in range(-1, 2):
 		for dz in range(-1, 2):
 			build(Vector2i(dx, dz))
+	var hud := CenterContainer.new()
+	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var cross := Label.new()
+	cross.text = "+"
+	hud.add_child(cross)
+	add_child(hud)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func part(parent: Node3D, mesh: PrimitiveMesh, size: Vector3, at: Vector3, colour: Color, glow := false) -> void:
+	var node := MeshInstance3D.new()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = colour
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if colour.a < 1.0:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if glow:
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mesh.material = mat
+	node.mesh = mesh
+	node.scale = size # primitive meshes are 1 unit across (spheres: see radius)
+	if mesh is SphereMesh:
+		mesh.radius = 0.5
+		mesh.height = 1.0
+	node.position = at
+	parent.add_child(node)
+
+func make_avatar() -> void:
+	# faces -Z; the capsule's feet are at y = -0.85
+	part(avatar, BoxMesh.new(), Vector3(0.46, 0.6, 0.28), Vector3(0, 0.1, 0), Color("c4623a"))
+	part(avatar, SphereMesh.new(), Vector3(0.42, 0.42, 0.42), Vector3(0, 0.63, 0), Color("b98260"))
+	for side in [-1, 1]:
+		legs.append(limb(Vector3(0.14 * side, -0.2, 0), Vector3(0.17, 0.65, 0.2), Color("37446b")))
+		arms.append(limb(Vector3(0.39 * side, 0.36, 0), Vector3(0.14, 0.58, 0.18), Color("b98260")))
+
+# The pivot sits at the hip or shoulder, so the limb swings from its top
+func limb(joint: Vector3, size: Vector3, colour: Color) -> Node3D:
+	var pivot := Node3D.new()
+	pivot.position = joint
+	part(pivot, BoxMesh.new(), size, Vector3(0, -size.y / 2.0, 0), colour)
+	avatar.add_child(pivot)
+	return pivot
+
+func animate(delta: float) -> void:
+	var speed := Vector2(player.velocity.x, player.velocity.z).length()
+	var swing := 0.0
+	if speed > 0.5:
+		stride += delta * 10.0
+		swing = sin(stride) * 0.75
+		# turn the body toward where it is walking (avatar is a child of player)
+		var world_yaw := atan2(-player.velocity.x, -player.velocity.z)
+		avatar.rotation.y = lerp_angle(avatar.rotation.y, world_yaw - player.rotation.y, minf(1.0, delta * 12.0))
+	for i in 2:
+		var side := 1.0 if i == 0 else -1.0
+		legs[i].rotation.x = lerpf(legs[i].rotation.x, swing * side, minf(1.0, delta * 15.0))
+		arms[i].rotation.x = lerpf(arms[i].rotation.x, -swing * side, minf(1.0, delta * 15.0))
+
+func make_fairy() -> void:
+	part(buddy, SphereMesh.new(), Vector3(0.14, 0.26, 0.14), Vector3(0, -0.04, 0), Color("8ff7d0"), true)
+	part(buddy, SphereMesh.new(), Vector3(0.16, 0.16, 0.16), Vector3(0, 0.15, 0), Color("fff0c8"), true)
+	for side in [-1, 1]:
+		var wing := Node3D.new() # pivot at the fairy's back, so the wing flaps around it
+		part(wing, SphereMesh.new(), Vector3(0.34, 0.24, 0.02), Vector3(0.19 * side, 0.08, 0), Color(0.8, 0.95, 1.0, 0.6), true)
+		part(wing, SphereMesh.new(), Vector3(0.22, 0.14, 0.02), Vector3(0.13 * side, -0.09, 0), Color(0.9, 0.8, 1.0, 0.6), true)
+		wing.position.z = 0.07
+		buddy.add_child(wing)
+		wings.append(wing)
+	var light := OmniLight3D.new()
+	light.light_color = Color("9dffd9")
+	light.omni_range = 5.0
+	buddy.add_child(light)
 
 func h(x: int, z: int) -> int:
 	var k := Vector2i(x, z)
@@ -76,7 +159,10 @@ func block(p: Vector3i):
 	if p.y > top:
 		return null
 	if p.y == top:
-		return WorldGen.surface_colour(p.x, p.z, top)
+		var k := Vector2i(p.x, p.z)
+		if not colours.has(k):
+			colours[k] = WorldGen.surface_colour(p.x, p.z, top)
+		return colours[k]
 	return Color("80603f") if p.y > top - 3 else Color("6f7378")
 
 func set_block(p: Vector3i, value) -> void:
@@ -99,7 +185,7 @@ func plant_trees(c: Vector2i) -> void:
 						if absi(dx) + absi(dz) + absi(y - 5) < 4:
 							set_block(Vector3i(x + dx, top + y, z + dz), Color("2f7a32"))
 
-func build(c: Vector2i, fresh := true) -> void:
+func build(c: Vector2i, fresh := true, spread := false) -> void:
 	if chunks.has(c):
 		if fresh:
 			return
@@ -108,8 +194,13 @@ func build(c: Vector2i, fresh := true) -> void:
 		plant_trees(c)
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var started := Time.get_ticks_usec()
 	for x in range(c.x * SIZE, (c.x + 1) * SIZE):
 		for z in range(c.y * SIZE, (c.y + 1) * SIZE):
+			# streaming: spend at most 6 ms per frame, so the camera stays responsive
+			if spread and Time.get_ticks_usec() - started > 6000:
+				await get_tree().process_frame
+				started = Time.get_ticks_usec()
 			var low := mini(h(x, z), mini(mini(h(x-1, z), h(x+1, z)), mini(h(x, z-1), h(x, z+1))))
 			var high := h(x, z)
 			if spans.has(c):
@@ -140,6 +231,8 @@ func build(c: Vector2i, fresh := true) -> void:
 	chunks[c] = mesh
 
 func stream() -> void:
+	if building:
+		return
 	var here := chunk_of(floori(player.position.x), floori(player.position.z))
 	for c in chunks.keys():
 		if maxi(absi(c.x - here.x), absi(c.y - here.y)) > VIEW + 1:
@@ -149,7 +242,9 @@ func stream() -> void:
 		for dx in range(-r, r + 1):
 			for dz in range(-r, r + 1):
 				if not chunks.has(here + Vector2i(dx, dz)):
-					build(here + Vector2i(dx, dz))
+					building = true
+					await build(here + Vector2i(dx, dz), true, true)
+					building = false
 					return
 
 func _physics_process(delta: float) -> void:
@@ -167,15 +262,29 @@ func _physics_process(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	stream()
+	animate(delta)
+	# arrow keys also turn the camera (works when a touchpad locks during typing)
+	look(Vector2(
+		int(Input.is_physical_key_pressed(KEY_RIGHT)) - int(Input.is_physical_key_pressed(KEY_LEFT)),
+		int(Input.is_physical_key_pressed(KEY_DOWN)) - int(Input.is_physical_key_pressed(KEY_UP))) * 2.2 * delta)
 	sea.position = Vector3(player.position.x, WorldGen.SEA + 0.8, player.position.z)
-	var goal := player.position + player.basis * Vector3(1.2, 0.3, -1.5)
+	var t := Time.get_ticks_msec() / 1000.0
+	var goal := player.position + player.basis * Vector3(-0.9, 0.9, -0.4)
+	goal.y += sin(t * 3.0) * 0.15 # hover
 	buddy.position = buddy.position.lerp(goal, minf(1.0, delta * 3.0))
+	buddy.rotation.y = lerp_angle(buddy.rotation.y, player.rotation.y, minf(1.0, delta * 5.0))
+	for i in wings.size():
+		wings[i].rotation.y = sin(t * 22.0) * 0.7 * (-1 if i == 0 else 1)
 	sun.rotation.x = -fmod(Time.get_ticks_msec() / 1000.0 / 2400.0 * TAU + 0.9, TAU)
+
+func look(amount: Vector2) -> void:
+	player.rotate_y(-amount.x)
+	avatar.rotate_y(amount.x)
+	arm.rotation.x = clampf(arm.rotation.x - amount.y, -1.3, 0.6)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		player.rotate_y(-event.relative.x * 0.003)
-		camera.rotation.x = clampf(camera.rotation.x - event.relative.y * 0.003, -1.5, 1.5)
+		look(event.relative * 0.003)
 	elif event is InputEventKey and event.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif event is InputEventMouseButton and event.pressed:
@@ -183,11 +292,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		edit(event.button_index == MOUSE_BUTTON_LEFT)
 
 func edit(mine: bool) -> void:
-	var from := camera.global_position
-	var query := PhysicsRayQueryParameters3D.create(from, from - camera.global_basis.z * 6.0, 1, [player.get_rid()])
+	var centre := get_viewport().get_visible_rect().size / 2.0
+	var from := camera.project_ray_origin(centre)
+	var query := PhysicsRayQueryParameters3D.create(from, from + camera.project_ray_normal(centre) * 14.0, 1, [player.get_rid()])
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
-	if hit.is_empty():
+	if hit.is_empty() or hit.position.distance_to(player.position) > 6.0:
 		return
+	var aim: Vector3 = hit.position - player.position
+	avatar.rotation.y = atan2(-aim.x, -aim.z) - player.rotation.y
 	var p := Vector3i((hit.position + hit.normal * (-0.5 if mine else 0.5)).floor())
 	if not mine and Vector3(p).distance_to(player.position - Vector3(0.5, 0.5, 0.5)) < 1.2:
 		return
