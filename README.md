@@ -1,2 +1,2 @@
 # symbioted-game
-Co-op 2D game where real Linux processes power enemies
+An open-world voxel co-op game. You and your symbiote explore Aurelia, gather, build, and grow settlements into kingdoms.
