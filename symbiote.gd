@@ -101,23 +101,16 @@ func plan(steps: Array) -> void:
 	queue.clear()
 	next_step()
 	task = "follow"
+	# every step is queued and runs only when its turn comes, so it sees earlier results
 	for step in steps:
 		match str(step.get("tool", "")):
-			"follow", "stop":
-				task = "follow"
+			"stop":
 				queue.clear()
-			"stay":
-				task = "stay"
-				spot = game.buddy.position
 			"move_to", "mine", "place":
 				if step.has("x") and step.has("z"):
 					queue.append(step)
-			"gather_wood":
-				queue.append({"tool": "gather_wood"})
-			"build_wall":
-				queue_wall()
-			"give":
-				give()
+			"follow", "stay", "gather_wood", "build_wall", "give":
+				queue.append(step)
 	if not queue.is_empty():
 		task = "busy"
 
@@ -140,6 +133,25 @@ func finish(problem := "") -> void:
 		spot = game.buddy.position
 
 func work(step: Dictionary, delta: float) -> void:
+	match step.tool:
+		"follow", "stay":
+			queue.clear()
+			next_step()
+			task = step.tool
+			spot = game.buddy.position
+			return
+		"give":
+			give()
+			finish()
+			return
+		"build_wall":
+			var wall := wall_steps()
+			if wall.is_empty():
+				finish("I need more wood.")
+			else:
+				queue = wall + queue.slice(1)
+				next_step()
+			return
 	if step.tool == "gather_wood":
 		var tree = nearest_trunk()
 		if tree == null or me.inventory.count("wood") >= 12:
@@ -214,10 +226,10 @@ func give() -> void:
 			moved += 1
 	bubble.text = "Here you go." if moved else "Nothing I can hand over."
 
-func queue_wall() -> void:
+func wall_steps() -> Array:
+	var steps: Array = []
 	if me.inventory.count("plank") + me.inventory.count("wood") * 4 < 6:
-		bubble.text = "I need more wood."
-		return
+		return steps
 	var yaw: float = game.player.rotation.y + game.avatar.rotation.y
 	var forward := Vector3(-sin(yaw), 0, -cos(yaw))
 	var right := Vector3(-forward.z, 0, forward.x)
@@ -226,4 +238,5 @@ func queue_wall() -> void:
 		for side in [-1, 0, 1]:
 			var p := Vector3i((base + right * side + Vector3(0, level - 0.5, 0)).floor())
 			if game.block(p) == null:
-				queue.append({"tool": "place", "x": p.x, "y": p.y, "z": p.z, "item": "plank"})
+				steps.append({"tool": "place", "x": p.x, "y": p.y, "z": p.z, "item": "plank"})
+	return steps
