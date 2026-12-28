@@ -14,6 +14,9 @@ var edits := {}   # Vector3i -> Color, or null for a mined block
 var spans := {}   # chunk -> Vector2i(lowest, highest) edited y
 var chunks := {}
 var building := false
+var actions = preload("res://actions.gd").new()
+var dock: CanvasLayer = preload("res://dock.gd").new()
+var me := {"inventory": preload("res://inventory.gd").new(), "node": null, "reach": 8.0}
 var symbiote: Node = preload("res://symbiote.gd").new()
 var colours := {}
 var heights := {}
@@ -81,7 +84,12 @@ func _ready() -> void:
 	hud.add_child(cross)
 	add_child(hud)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	actions.game = self
+	me.node = player
 	add_child(symbiote)
+	dock.inventory = me.inventory
+	dock.other = symbiote.me.inventory
+	add_child(dock)
 
 func part(parent: Node3D, mesh: PrimitiveMesh, size: Vector3, at: Vector3, colour: Color, glow := false) -> void:
 	var node := MeshInstance3D.new()
@@ -335,10 +343,11 @@ func _physics_process(delta: float) -> void:
 func _process(delta: float) -> void:
 	stream()
 	animate(delta)
-	# arrow keys also turn the camera (works when a touchpad locks during typing)
+	# Q/E and arrow keys also turn the camera (works when a touchpad locks during typing)
 	if not symbiote.typing():
 		look(Vector2(
-		int(Input.is_physical_key_pressed(KEY_RIGHT)) - int(Input.is_physical_key_pressed(KEY_LEFT)),
+		int(Input.is_physical_key_pressed(KEY_RIGHT) or Input.is_physical_key_pressed(KEY_E))
+			- int(Input.is_physical_key_pressed(KEY_LEFT) or Input.is_physical_key_pressed(KEY_Q)),
 		int(Input.is_physical_key_pressed(KEY_DOWN)) - int(Input.is_physical_key_pressed(KEY_UP))) * 2.2 * delta)
 	sea.position = Vector3(player.position.x, WorldGen.SEA + 0.8, player.position.z)
 	var t := Time.get_ticks_msec() / 1000.0
@@ -361,7 +370,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		look(event.relative * 0.003)
 	elif event is InputEventKey and event.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	elif event is InputEventMouseButton and event.pressed:
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_C:
+		symbiote.bubble.text = actions.perform("craft_planks", me)
+	elif event is InputEventMouseButton and event.pressed and event.button_index <= MOUSE_BUTTON_RIGHT:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		edit(event.button_index == MOUSE_BUTTON_LEFT)
 
@@ -375,9 +386,13 @@ func edit(mine: bool) -> void:
 	var aim: Vector3 = hit.position - player.position
 	avatar.rotation.y = atan2(-aim.x, -aim.z) - player.rotation.y
 	var p := Vector3i((hit.position + hit.normal * (-0.5 if mine else 0.5)).floor())
-	if not mine and Vector3(p).distance_to(player.position - Vector3(0.5, 0.5, 0.5)) < 1.2:
-		return
-	change_block(p, null if mine else Color("b5793e"))
+	var problem := ""
+	if mine:
+		problem = actions.perform("mine", me, {"target": p})
+	elif dock.held() != "":
+		problem = actions.perform("place", me, {"target": p, "item": dock.held()})
+	if problem != "":
+		symbiote.bubble.text = problem
 
 func change_block(p: Vector3i, value) -> void:
 	set_block(p, value)
