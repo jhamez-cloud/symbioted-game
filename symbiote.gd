@@ -2,6 +2,7 @@
 extends Node
 
 const TRUNK := Color("6b4a2b")
+const RADIUS := 64 # as far as the world is drawn
 const Navigator := preload("res://navigator.gd")
 
 var game: Node3D # main.gd
@@ -16,6 +17,7 @@ var queue: Array = [] # steps still to do
 var route: Array[Vector3] = []
 var stalls := 0
 var closest := INF
+var anchor = null # where the next build starts
 var me := {"inventory": preload("res://inventory.gd").new(), "node": null, "reach": 8.0}
 var timer := 0.0
 
@@ -66,9 +68,11 @@ func ask(text: String) -> void:
 		return
 	bubble.text = "..."
 	var seen := {"text": text, "player": cell(game.player.position), "fairy": cell(game.buddy.position),
-		"looking_at": null, "place_at": null, "inventory": me.inventory.slots.filter(func(s): return s != null)}
+		"looking_at": null, "place_at": null, "inventory": me.inventory.slots.filter(func(s): return s != null), "nearby": nearby()}
 	var hit := aim()
+	anchor = null
 	if not hit.is_empty():
+		anchor = Vector3i((hit.position + hit.normal * 0.5).floor())
 		seen.looking_at = cell(hit.position - hit.normal * 0.5)
 		seen.place_at = cell(hit.position + hit.normal * 0.5)
 	net.put_packet(JSON.stringify(seen).to_utf8_buffer())
@@ -109,7 +113,7 @@ func plan(steps: Array) -> void:
 			"move_to", "mine", "place":
 				if step.has("x") and step.has("z"):
 					queue.append(step)
-			"follow", "stay", "gather_wood", "build_wall", "give":
+			"follow", "stay", "gather", "build", "design", "give":
 				queue.append(step)
 	if not queue.is_empty():
 		task = "busy"
@@ -144,27 +148,28 @@ func work(step: Dictionary, delta: float) -> void:
 			give()
 			finish()
 			return
-		"build_wall":
-			var wall := wall_steps()
-			if wall.is_empty():
-				finish("I need more wood.")
-			else:
-				queue = wall + queue.slice(1)
+		"build", "design":
+			start_build(step.get("blocks", []))
+			return
+		"gather":
+			if me.inventory.count(step.item) >= int(step.amount):
+				finish()
+				return
+			var found = source(step.item)
+			if found == null:
+				finish("No %s within %d blocks. Move closer to some." % [step.item, RADIUS])
+			else: # turn the goal into an ordinary mine step
+				queue.push_front({"tool": "mine", "x": found.x, "y": found.y, "z": found.z})
 				next_step()
 			return
-	if step.tool == "gather_wood":
-		var tree = nearest_trunk()
-		if tree == null or me.inventory.count("wood") >= 12:
-			finish()
-		else: # turn the goal into an ordinary mine step
-			queue.push_front({"tool": "mine", "x": tree.x, "y": tree.y, "z": tree.z})
-			next_step()
-		return
 	var goal := Vector3(float(step.x) + 0.5, float(step.get("y", 0)) + 0.5, float(step.z) + 0.5)
 	if step.tool == "move_to":
 		goal = nav.point(Vector2i(int(step.x), int(step.z)))
 	board.claim = Vector3i(goal.floor())
 	var away: float = game.buddy.position.distance_to(goal)
+	if step.has("skip") and away > 4.0:
+		route = [goal + Vector3.UP * 1.5] # building: fly straight to the block
+		return
 	if away > (1.8 if step.tool == "move_to" else 4.0):
 		travel(goal, away, delta)
 		return
@@ -175,12 +180,15 @@ func work(step: Dictionary, delta: float) -> void:
 		bubble.text = "That one's yours, I'll wait."
 		return
 	timer += delta
-	if timer < 0.6:
+	if timer < (0.15 if step.has("skip") else 0.6):
 		return
 	var args := {"target": board.claim, "item": str(step.get("item", "plank"))}
 	if args.item == "plank" and step.tool == "place" and me.inventory.count("plank") == 0:
 		game.actions.perform("craft_planks", me)
-	finish(game.actions.perform(step.tool, me, args))
+	var problem: String = game.actions.perform(step.tool, me, args)
+	if step.has("skip") and (problem == "Can't build there." or problem == "Someone is standing there."):
+		problem = "" # occupied spot: leave it and carry on
+	finish(problem)
 
 func travel(goal: Vector3, away: float, delta: float) -> void:
 	while not route.is_empty() and game.buddy.position.distance_to(route[0]) < 1.6:
@@ -210,13 +218,77 @@ func target(follow_goal: Vector3) -> Vector3:
 		return route[0] if not route.is_empty() else game.buddy.position
 	return follow_goal
 
-func nearest_trunk():
-	var best = null
+# Natural blocks on the surface or on trees, within RADIUS of the player
+func natural() -> Array:
+	var out: Array = []
 	for p in game.edits:
-		if game.edits[p] == TRUNK and p != board.player_aim and Vector3(p).distance_to(game.player.position) < 40.0:
-			if best == null or Vector3(p).distance_to(game.buddy.position) < Vector3(best).distance_to(game.buddy.position):
+		if game.edits[p] != null and game.actions.item_of(game.edits[p]) in ["wood", "leaves"]:
+			out.append(p)
+	var centre: Vector3 = game.player.position
+	for x in range(int(centre.x) - RADIUS, int(centre.x) + RADIUS, 2):
+		for z in range(int(centre.z) - RADIUS, int(centre.z) + RADIUS, 2):
+			var p := Vector3i(x, game.h(x, z), z)
+			if p.y > WorldGen.SEA and not game.edits.has(p):
+				out.append(p)
+	return out.filter(func(p): return Vector3(p).distance_to(centre) <= RADIUS)
+
+# {material: distance to the nearest one}
+func nearby() -> Dictionary:
+	var out := {}
+	for p in natural():
+		var item: String = game.actions.item_of(game.block(p))
+		var d := roundi(Vector3(p).distance_to(game.player.position))
+		out[item] = mini(d, out.get(item, d))
+	return out
+
+func source(item: String):
+	var best = null
+	var fallback = null # dirt and stone can be reached by digging down
+	for p in natural():
+		if p == board.player_aim or Vector3(p).distance_to(game.player.position) < 4.0:
+			continue
+		var d: float = Vector3(p).distance_to(game.buddy.position)
+		if game.actions.item_of(game.block(p)) == item:
+			if best == null or d < Vector3(best).distance_to(game.buddy.position):
 				best = p
-	return best
+	if best == null and item in ["dirt", "stone"]:
+		var c: Vector3 = game.buddy.position
+		var x := floori(c.x) + 5
+		var z := floori(c.z)
+		var y: int = game.h(x, z)
+		while y > 1 and game.block(Vector3i(x, y, z)) == null:
+			y -= 1
+		fallback = Vector3i(x, y, z)
+	return best if best != null else fallback
+
+func start_build(blocks: Array) -> void:
+	var yaw: float = game.player.rotation.y + game.avatar.rotation.y
+	var f := Vector3(-sin(yaw), 0, -cos(yaw))
+	var forward := Vector3i(signi(roundi(f.x)), 0, 0) if absf(f.x) > absf(f.z) else Vector3i(0, 0, signi(roundi(f.z)))
+	var right := Vector3i(-forward.z, 0, forward.x)
+	var base = anchor if anchor != null else Vector3i(game.player.position.floor()) + forward * 4 - Vector3i(0, 1, 0)
+	var width := 0
+	var need := {}
+	for b in blocks:
+		width = maxi(width, int(b[0]) + 1)
+		need[b[3]] = need.get(b[3], 0) + 1
+	var plan: Array = []
+	var seen := nearby()
+	# planks come from wood; then collect anything still missing
+	var wood_needed: int = need.get("wood", 0) + ceili(maxi(0, need.get("plank", 0) - me.inventory.count("plank")) / 4.0)
+	if wood_needed > 0:
+		need["wood"] = wood_needed
+	for item in need:
+		if item != "plank" and me.inventory.count(item) < need[item]:
+			if not seen.has(item) and not item in ["dirt", "stone"]:
+				finish("No %s within %d blocks. Move closer to some." % [item, RADIUS])
+				return
+			plan.append({"tool": "gather", "item": item, "amount": need[item]})
+	for b in blocks:
+		var p: Vector3i = base + right * (int(b[0]) - width / 2) + Vector3i(0, int(b[1]), 0) + forward * int(b[2])
+		plan.append({"tool": "place", "x": p.x, "y": p.y, "z": p.z, "item": b[3], "skip": true})
+	queue = plan + queue.slice(1)
+	next_step()
 
 func give() -> void:
 	var moved := 0
@@ -225,18 +297,3 @@ func give() -> void:
 			me.inventory.remove(slot.item, slot.count)
 			moved += 1
 	bubble.text = "Here you go." if moved else "Nothing I can hand over."
-
-func wall_steps() -> Array:
-	var steps: Array = []
-	if me.inventory.count("plank") + me.inventory.count("wood") * 4 < 6:
-		return steps
-	var yaw: float = game.player.rotation.y + game.avatar.rotation.y
-	var forward := Vector3(-sin(yaw), 0, -cos(yaw))
-	var right := Vector3(-forward.z, 0, forward.x)
-	var base: Vector3 = game.player.position + forward * 3.0
-	for level in 2:
-		for side in [-1, 0, 1]:
-			var p := Vector3i((base + right * side + Vector3(0, level - 0.5, 0)).floor())
-			if game.block(p) == null:
-				steps.append({"tool": "place", "x": p.x, "y": p.y, "z": p.z, "item": "plank"})
-	return steps
