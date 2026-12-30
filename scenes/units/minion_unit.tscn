@@ -1,0 +1,48 @@
+[gd_scene load_steps=9 format=3]
+
+[ext_resource type="Script" path="res://gameplay/units/minion_unit.gd" id="1_minion"]
+[ext_resource type="Script" path="res://gameplay/combat/health_component.gd" id="2_health"]
+[ext_resource type="Script" path="res://gameplay/units/components/status_component.gd" id="3_status"]
+[ext_resource type="Script" path="res://gameplay/units/components/movement_component.gd" id="4_movement"]
+[ext_resource type="Script" path="res://gameplay/units/components/combat_component.gd" id="5_combat"]
+[ext_resource type="Script" path="res://gameplay/ai/tactical/minion_brain.gd" id="6_brain"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_minion"]
+radius = 0.4
+height = 1.2
+
+[node name="MinionUnit" type="CharacterBody3D"]
+collision_layer = 2
+collision_mask = 1
+script = ExtResource("1_minion")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, 0)
+shape = SubResource("CapsuleShape3D_minion")
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+unique_name_in_owner = true
+
+[node name="HealthComponent" type="Node" parent="."]
+unique_name_in_owner = true
+script = ExtResource("2_health")
+
+[node name="StatusComponent" type="Node" parent="."]
+unique_name_in_owner = true
+script = ExtResource("3_status")
+
+[node name="MovementComponent" type="Node" parent="."]
+unique_name_in_owner = true
+script = ExtResource("4_movement")
+
+[node name="CombatComponent" type="Node" parent="."]
+unique_name_in_owner = true
+script = ExtResource("5_combat")
+
+[node name="Brain" type="Node" parent="."]
+unique_name_in_owner = true
+script = ExtResource("6_brain")
+
+[node name="VisualRoot" type="Node3D" parent="."]
+unique_name_in_owner = true
